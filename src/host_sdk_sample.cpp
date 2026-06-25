@@ -125,6 +125,7 @@ int g_send_odom_baselink_tf = 0;
 int g_enable_imu_smooth = 0;
 int g_imu_smooth_frequency = 400;
 int g_sendcloudslam = 0;
+int g_sendcloudslami = 0;
 int g_sendcloudrender = 0;
 int g_sendrgb_compressed = 0;
 int g_sendrgb_undistort = 0;
@@ -957,6 +958,9 @@ static void lidar_data_callback(const lidar_data_t *data, void *user_data)
             if (g_sendcloudslam) {
                 g_ros_object->publishPC2XYZRGBA((capture_Image_List_t *)&data->stream, 0);
             }
+            if (g_sendcloudslami) {
+                g_ros_object->publishPC2XYZI((capture_Image_List_t *)&data->stream, 0);
+            }
             update_count(&slam_cloud_rx_fps);
             break;
         case LIDAR_DT_SLAM_ODOMETRY:
@@ -1724,12 +1728,12 @@ static void lidar_device_callback(const lidar_device_info_t* device, bool attach
         
         // 根据配置激活或关闭流类型
         #ifdef ROS2
-            RCLCPP_INFO(rclcpp::get_logger("device_cb"), 
-                "Stream config: RGB=%d, IMU=%d, ODOM=%d, DTOF=%d, CLOUD_SLAM=%d",
-                g_sendrgb, g_sendimu, g_sendodom, g_senddtof, g_sendcloudslam);
+            RCLCPP_INFO(rclcpp::get_logger("device_cb"),
+                "Stream config: RGB=%d, IMU=%d, ODOM=%d, DTOF=%d, CLOUD_SLAM=%d, CLOUD_SLAM_I=%d",
+                g_sendrgb, g_sendimu, g_sendodom, g_senddtof, g_sendcloudslam, g_sendcloudslami);
         #else
-            ROS_INFO("Stream config: RGB=%d, IMU=%d, ODOM=%d, DTOF=%d, CLOUD_SLAM=%d",
-                g_sendrgb, g_sendimu, g_sendodom, g_senddtof, g_sendcloudslam);
+            ROS_INFO("Stream config: RGB=%d, IMU=%d, ODOM=%d, DTOF=%d, CLOUD_SLAM=%d, CLOUD_SLAM_I=%d",
+                g_sendrgb, g_sendimu, g_sendodom, g_senddtof, g_sendcloudslam, g_sendcloudslami);
         #endif
         
         if (g_sendrgb) {
@@ -1898,6 +1902,7 @@ int main(int argc, char *argv[])
         g_sendodom      = get_key_value("sendodom", 1);
         g_send_odom_baselink_tf = get_key_value("send_odom_baselink_tf", 0);
         g_sendcloudslam = get_key_value("sendcloudslam", 0);
+        g_sendcloudslami = get_key_value("sendcloudslami", 0);
         g_sendcloudrender = get_key_value("sendcloudrender", 1);
         g_sendrgb_compressed = get_key_value("sendrgbcompressed", 1);
         g_sendrgb_undistort = get_key_value("sendrgbundistort", 0);

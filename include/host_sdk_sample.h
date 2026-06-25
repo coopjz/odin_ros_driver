@@ -755,6 +755,10 @@ void publishGrayUInt8(capture_Image_List_t *stream, int idx) {
 void publishRgb(capture_Image_List_t *stream) {
     buffer_List_t &image = stream->imageList[0];
 
+    if (!image.pAddr || image.length == 0) {
+        return;
+    }
+
     // old version yuv data
     if (image.length == image.width * image.height * 3 / 2) {
         #ifdef ROS2
@@ -769,6 +773,10 @@ void publishRgb(capture_Image_List_t *stream) {
 
         // convert back to bgr8                                                
         cv::Mat decoded_image = cv::imdecode(jpeg_data, cv::IMREAD_COLOR);
+
+        if (decoded_image.empty()) {
+            return;
+        }
 
         cv_bridge::CvImage cv_image;
         #ifdef ROS2
@@ -987,6 +995,152 @@ void publishRgb(capture_Image_List_t *stream) {
 #else
             xyzrgbacloud_pub_.publish(msg);
 #endif
+    }
+
+    void publishPC2XYZI(capture_Image_List_t* stream, int idx)
+    {
+        size_t pt_size = sizeof(int32_t) * 3 + sizeof(int32_t) * 4;
+        uint32_t points = stream->imageList[idx].length / pt_size;
+
+        // Crop edge FOV from 120x90 to 118x88 by trimming 1 degree at each border.
+        const uint32_t raw_width = static_cast<uint32_t>(stream->imageList[idx].width);
+        const uint32_t raw_height = static_cast<uint32_t>(stream->imageList[idx].height);
+        const bool has_organized_layout = (raw_width > 0U && raw_height > 0U &&
+                                           static_cast<uint64_t>(raw_width) * static_cast<uint64_t>(raw_height) == points);
+
+        uint32_t x_begin = 0U;
+        uint32_t x_end = raw_width;
+        uint32_t y_begin = 0U;
+        uint32_t y_end = raw_height;
+        bool enable_crop = false;
+
+        if (has_organized_layout) {
+            uint32_t trim_x = static_cast<uint32_t>((static_cast<float>(raw_width) / 120.0f) + 0.5f);
+            uint32_t trim_y = static_cast<uint32_t>((static_cast<float>(raw_height) / 90.0f) + 0.5f);
+
+            if (trim_x == 0U) trim_x = 1U;
+            if (trim_y == 0U) trim_y = 1U;
+
+            if (raw_width > (trim_x * 2U) && raw_height > (trim_y * 2U)) {
+                x_begin = trim_x;
+                x_end = raw_width - trim_x;
+                y_begin = trim_y;
+                y_end = raw_height - trim_y;
+                enable_crop = true;
+            }
+        }
+
+        uint32_t output_points = points;
+        if (enable_crop) {
+            output_points = (x_end - x_begin) * (y_end - y_begin);
+        }
+
+        #ifdef ROS2
+                sensor_msgs::msg::PointCloud2 msg;
+                msg.header.frame_id = "odom";
+                msg.header.stamp = make_aligned_stamp(stream->imageList[0].timestamp, node_);
+
+                msg.height = 1;
+                msg.width = output_points;
+                msg.is_dense = false;
+
+                sensor_msgs::PointCloud2Modifier modifier(msg);
+                modifier.setPointCloud2Fields(
+                    4,
+                    "x", 1, sensor_msgs::msg::PointField::FLOAT32,
+                    "y", 1, sensor_msgs::msg::PointField::FLOAT32,
+                    "z", 1, sensor_msgs::msg::PointField::FLOAT32,
+                    "intensity", 1, sensor_msgs::msg::PointField::FLOAT32
+                );
+                modifier.resize(msg.width * msg.height);
+
+                sensor_msgs::PointCloud2Iterator<float> iter_x(msg, "x");
+                sensor_msgs::PointCloud2Iterator<float> iter_y(msg, "y");
+                sensor_msgs::PointCloud2Iterator<float> iter_z(msg, "z");
+                sensor_msgs::PointCloud2Iterator<float> iter_intensity(msg, "intensity");
+        #else
+            sensor_msgs::PointCloud2 msg;
+            msg.header.frame_id = "odom";
+
+            msg.header.stamp = make_aligned_stamp(stream->imageList[0].timestamp);
+
+            msg.height = 1;
+            msg.width = output_points;
+            msg.is_dense = false;
+
+            sensor_msgs::PointCloud2Modifier modifier(msg);
+            modifier.setPointCloud2Fields(
+                4,
+                "x", 1, sensor_msgs::PointField::FLOAT32,
+                "y", 1, sensor_msgs::PointField::FLOAT32,
+                "z", 1, sensor_msgs::PointField::FLOAT32,
+                "intensity", 1, sensor_msgs::PointField::FLOAT32
+            );
+            modifier.resize(msg.width * msg.height);
+
+            sensor_msgs::PointCloud2Iterator<float> iter_x(msg, "x");
+            sensor_msgs::PointCloud2Iterator<float> iter_y(msg, "y");
+            sensor_msgs::PointCloud2Iterator<float> iter_z(msg, "z");
+            sensor_msgs::PointCloud2Iterator<float> iter_intensity(msg, "intensity");
+        #endif
+
+        // Shared data processing logic
+        int32_t* xyz_data = static_cast<int32_t*>(stream->imageList[idx].pAddr);
+
+        if (enable_crop) {
+            for (uint32_t y = y_begin; y < y_end; ++y) {
+                for (uint32_t x = x_begin; x < x_end; ++x) {
+                    uint32_t src_idx = y * raw_width + x;
+                    int32_t* ptr = xyz_data + 7 * src_idx;
+
+	#ifdef ROS2
+                    *iter_x = static_cast<float>(ptr[0]) / 10000.0f; ++iter_x;
+                    *iter_y = static_cast<float>(ptr[1]) / 10000.0f; ++iter_y;
+                    *iter_z = static_cast<float>(ptr[2]) / 10000.0f; ++iter_z;
+	#else
+                    *iter_x = (1.0 * ptr[0]) / 1e4; ++iter_x;
+                    *iter_y = (1.0 * ptr[1]) / 1e4; ++iter_y;
+                    *iter_z = (1.0 * ptr[2]) / 1e4; ++iter_z;
+	#endif
+
+                    float intensity = (static_cast<float>(ptr[6]) - 10.0f) * 255.0f / (12500.0f - 10.0f);
+                    if (intensity > 255.0f) {
+                        intensity = 255.0f;
+                    } else if (intensity < 0.0f) {
+                        intensity = 0.0f;
+                    }
+                    *iter_intensity = intensity; ++iter_intensity;
+                }
+            }
+        } else {
+            for (uint32_t i = 0; i < points; i++) {
+                int32_t* ptr = xyz_data + 7 * i;
+
+	#ifdef ROS2
+                *iter_x = static_cast<float>(ptr[0]) / 10000.0f; ++iter_x;
+                *iter_y = static_cast<float>(ptr[1]) / 10000.0f; ++iter_y;
+                *iter_z = static_cast<float>(ptr[2]) / 10000.0f; ++iter_z;
+	#else
+                *iter_x = (1.0 * ptr[0]) / 1e4; ++iter_x;
+                *iter_y = (1.0 * ptr[1]) / 1e4; ++iter_y;
+                *iter_z = (1.0 * ptr[2]) / 1e4; ++iter_z;
+	#endif
+
+                float intensity = (static_cast<float>(ptr[6]) - 10.0f) * 255.0f / (12500.0f - 10.0f);
+                if (intensity > 255.0f) {
+                    intensity = 255.0f;
+                } else if (intensity < 0.0f) {
+                    intensity = 0.0f;
+                }
+                *iter_intensity = intensity; ++iter_intensity;
+            }
+        }
+
+	#ifdef ROS2
+            xyzicloud_pub_->publish(std::move(msg));
+	#else
+            xyzicloud_pub_.publish(msg);
+	#endif
     }
 
     void recordrotate(capture_Image_List_t* stream) { 
@@ -1678,6 +1832,7 @@ private:
             rgb_pub_ = node_->create_publisher<ros::Image>("odin1/image", qos_sensor);
             cloud_pub_ = node_->create_publisher<ros::PointCloud2>("odin1/cloud_raw", qos_sensor);
             xyzrgbacloud_pub_ = node_->create_publisher<ros::PointCloud2>("odin1/cloud_slam", qos_sensor);
+            xyzicloud_pub_ = node_->create_publisher<ros::PointCloud2>("odin1/cloud_slam_i", qos_sensor);
             odom_publisher_ = node_->create_publisher<ros::Odometry>("odin1/odometry", qos_small);
             odom_highfreq_publisher_ = node_->create_publisher<ros::Odometry>("odin1/odometry_highfreq", qos_small);
             path_publisher_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>("odin1/path", qos_sensor);
@@ -1696,6 +1851,7 @@ private:
             rgb_pub_ = nh.advertise<ros::Image>("odin1/image", 100);
             cloud_pub_ = nh.advertise<ros::PointCloud2>("odin1/cloud_raw", 100);
             xyzrgbacloud_pub_ = nh.advertise<ros::PointCloud2>("odin1/cloud_slam", 100);
+            xyzicloud_pub_ = nh.advertise<ros::PointCloud2>("odin1/cloud_slam_i", 100);
             odom_publisher_ = nh.advertise<ros::Odometry>("odin1/odometry", 100);
             odom_highfreq_publisher_ = nh.advertise<ros::Odometry>("odin1/odometry_highfreq", 4000);
             path_publisher_ = nh.advertise<visualization_msgs::MarkerArray>("odin1/path", 100);
@@ -1714,6 +1870,7 @@ private:
         rclcpp::Publisher<ros::Imu>::SharedPtr imu_pub_;
         rclcpp::Publisher<ros::Image>::SharedPtr rgb_pub_;
         rclcpp::Publisher<ros::PointCloud2>::SharedPtr cloud_pub_;
+        rclcpp::Publisher<ros::PointCloud2>::SharedPtr xyzicloud_pub_;
         rclcpp::Publisher<ros::PointCloud2>::SharedPtr xyzrgbacloud_pub_;
         rclcpp::Publisher<ros::Odometry>::SharedPtr odom_publisher_;
         rclcpp::Publisher<ros::Odometry>::SharedPtr odom_highfreq_publisher_;
@@ -1732,6 +1889,7 @@ private:
         ros::Publisher imu_pub_;
         ros::Publisher rgb_pub_;
         ros::Publisher cloud_pub_;
+        ros::Publisher xyzicloud_pub_;
         ros::Publisher xyzrgbacloud_pub_;
         ros::Publisher odom_publisher_;
         ros::Publisher odom_highfreq_publisher_;
@@ -1806,4 +1964,5 @@ private:
 #define SENDODOM   "sendodom"          /* send odometry data */
 #define SENDDTOF   "senddtof"          /* send raw cloud data */
 #define SENDCLOUDSLAM  "sendcloudslam"      /* send rgb cloud data */
+#define SENDCLOUDSLAMI "sendcloudslami"     /* send intensity cloud data */
 #define EXIT       "q"                 /* exit sample */

@@ -33,5 +33,5 @@
     </node>
     
     <!-- Launch RViz with configuration -->
-    <node name="rviz" pkg="rviz" type="rviz" args="-d $(arg rviz_config)" output="screen"/>
+    <!-- <node name="rviz" pkg="rviz" type="rviz" args="-d $(arg rviz_config)" output="screen"/> -->
 </launch>
